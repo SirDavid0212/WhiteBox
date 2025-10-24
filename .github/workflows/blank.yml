@@ -1,38 +1,65 @@
-name: assume-role-ctf
+name: assume-and-simulate-ctf
 on:
-  workflow_dispatch:  # manual trigger from Actions UI
+  workflow_dispatch:
 
 permissions:
-  id-token: write     # required to request OIDC ID token
-  contents: read      # minimal, used by actions/checkout if you add it
+  id-token: write
+  contents: read
 
 jobs:
-  assume:
+  assume-and-simulate:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Print environment (debug)
-        run: |
-          echo ">> RUNNING assume-role-ctf"
+      - name: Start
+        run: echo "starting assume-and-simulate"
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v3
         with:
           role-to-assume: arn:aws:iam::683350395763:role/whitebox-lab-2-github-actions-role
           aws-region: us-east-1
-          role-session-name: ctf-oidc-session
+          role-session-name: ctf-sim-session
 
-      - name: Show who we are
+      - name: Whoami (assumed)
         run: |
-          echo "=== sts get-caller-identity ==="
+          echo "=== sts:get-caller-identity ==="
           aws sts get-caller-identity
 
-      - name: Enumerate quick resources (run typical checks)
+      - name: Run IAM policy simulator (check allowed actions)
+        env:
+          ACTIONS: |
+            iam:ListRoles iam:GetRole iam:ListAttachedRolePolicies iam:ListRolePolicies iam:GetRolePolicy
+            s3:ListAllMyBuckets s3:ListBucket s3:GetObject
+            secretsmanager:ListSecrets secretsmanager:GetSecretValue secretsmanager:DescribeSecret
+            kms:Decrypt kms:CreateGrant kms:GenerateDataKey kms:DescribeKey kms:ListGrants
+            lambda:ListFunctions lambda:GetFunctionConfiguration lambda:GetFunction
+            stepfunctions:ListStateMachines stepfunctions:DescribeStateMachine stepfunctions:StartExecution
+            ecr:DescribeRepositories ecr:ListImages ecr:BatchGetImage
         run: |
-          echo "=== S3 buckets ==="
+          MY_ARN=$(aws sts get-caller-identity --query Arn --output text)
+          echo "PrincipalArn=$MY_ARN"
+          # build action list argument
+          ARGS=""
+          for a in $ACTIONS; do ARGS="$ARGS --action-names $a"; done
+          # run simulate-principal-policy and print only allowed actions
+          aws iam simulate-principal-policy --policy-source-arn "$MY_ARN" $ARGS --output json \
+            | jq -r '.EvaluationResults[] | {Action:.EvalActionName,Decision:.EvalDecision} | select(.Decision=="allowed")'
+      
+      - name: Quick probes for allowed resources (safe)
+        run: |
+          # list S3 buckets
+          echo "=== s3 ls ==="
           aws s3 ls || true
-          echo "=== List secrets (Secrets Manager) ==="
-          aws secretsmanager list-secrets --max-items 20 || true
-          echo "=== List lambda functions ==="
-          aws lambda list-functions --max-items 50 || true
-          echo "=== KMS describe keys (search) ==="
-          aws kms list-keys --max-items 20 || true
+          # list some secrets (names only)
+          echo "=== secrets list (names) ==="
+          aws secretsmanager list-secrets --max-items 50 --query 'SecretList[].Name' --output json || true
+          # list lambdas
+          echo "=== lambda names ==="
+          aws lambda list-functions --max-items 50 --query 'Functions[].FunctionName' --output json || true
+          # list step functions
+          echo "=== stepmachines ==="
+          aws stepfunctions list-state-machines --max-items 50 --query 'stateMachines[].name' --output json || true
+
+      - name: Finish
+        run: echo "done"
