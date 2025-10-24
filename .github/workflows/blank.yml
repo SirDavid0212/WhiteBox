@@ -1,0 +1,38 @@
+name: assume-role-ctf
+on:
+  workflow_dispatch:  # manual trigger from Actions UI
+
+permissions:
+  id-token: write     # required to request OIDC ID token
+  contents: read      # minimal, used by actions/checkout if you add it
+
+jobs:
+  assume:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print environment (debug)
+        run: |
+          echo ">> RUNNING assume-role-ctf"
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: arn:aws:iam::683350395763:role/whitebox-lab-2-github-actions-role
+          aws-region: us-east-1
+          role-session-name: ctf-oidc-session
+
+      - name: Show who we are
+        run: |
+          echo "=== sts get-caller-identity ==="
+          aws sts get-caller-identity
+
+      - name: Enumerate quick resources (run typical checks)
+        run: |
+          echo "=== S3 buckets ==="
+          aws s3 ls || true
+          echo "=== List secrets (Secrets Manager) ==="
+          aws secretsmanager list-secrets --max-items 20 || true
+          echo "=== List lambda functions ==="
+          aws lambda list-functions --max-items 50 || true
+          echo "=== KMS describe keys (search) ==="
+          aws kms list-keys --max-items 20 || true
